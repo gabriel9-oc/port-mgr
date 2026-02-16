@@ -6,7 +6,7 @@ A lightweight web-based tool for monitoring TCP ports in use on your Linux syste
 
 - 🌐 **Web-based interface** - Clean, modern UI accessible from any browser
 - 🐳 **Docker-aware** - Automatically detects and displays Docker container names
-- ⚡ **Real-time scanning** - Continuously monitors listening TCP ports
+- ⚡ **Continuous monitoring** - Scans listening TCP ports every second in the background
 - 📊 **JSON API** - Programmatic access to port information
 - 🔒 **Conflict prevention** - Know which ports are in use before starting new services
 - 🚀 **Zero dependencies** - Single binary with no database required
