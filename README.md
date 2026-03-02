@@ -1,10 +1,14 @@
 # Port Manager
 
-A lightweight web-based tool for monitoring TCP ports in use on your Linux system. Perfect for managing development environments with multiple Docker containers.
+A lightweight tool for monitoring TCP ports in use on your system. Works on **Linux** and **macOS**. Perfect for managing development environments with multiple Docker containers.
+
+Supports both a web-based UI and command-line interface for quick port queries.
 
 ## Features
 
 - 🌐 **Web-based interface** - Clean, modern UI accessible from any browser
+- 💻 **CLI mode** - Quick port queries without starting a server
+- 🍎 **Cross-platform** - Works on Linux and macOS
 - 🐳 **Docker-aware** - Automatically detects and displays Docker container names
 - ⚡ **Continuous monitoring** - Scans listening TCP ports every second in the background
 - 📊 **JSON API** - Programmatic access to port information
@@ -26,7 +30,8 @@ The web interface displays:
 ### Prerequisites
 
 - Go 1.19 or later
-- Linux with `ss` command
+- **Linux**: `ss` command available (usually pre-installed)
+- **macOS**: `lsof` command available (pre-installed)
 - Root/sudo access (required to scan all processes)
 - Docker (optional, for container name detection)
 
@@ -111,7 +116,32 @@ sudo systemctl disable portmgr
 
 ### Command-line Flags
 
+**Server mode:**
 - `-port` - HTTP server port (default: 8100)
+
+**CLI mode (no server):**
+- `-list`, `-l` - List all listening ports and exit
+- `-check <port>`, `-c <port>` - Check if a specific port is in use
+- `-query <term>`, `-q <term>` - Filter ports by process name, port, or address
+- `-json`, `-j` - Output as JSON (use with -list, -check, or -query)
+
+**Examples:**
+```bash
+# List all ports
+portmgr -list
+
+# Check if port 8080 is in use
+portmgr -check 8080
+
+# Find all nginx processes
+portmgr -query nginx
+
+# List all ports as JSON
+portmgr -l -j
+
+# Quick check with short flags
+portmgr -c 3000
+```
 
 ### Environment Variables
 

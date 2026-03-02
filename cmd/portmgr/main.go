@@ -12,8 +12,10 @@ import (
 	"os/signal"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
+	"text/tabwriter"
 	"time"
 
 	"port-mgr/internal/docker"
@@ -24,14 +26,14 @@ import (
 )
 
 type candidate struct {
-	Protocol           string
-	BindAddress        string
-	Port               int
-	PID                int
-	ProcessName        string
-	SocketInode        int64
-	DockerCandidate    bool
-	DockerContainerID  string
+	Protocol          string
+	BindAddress       string
+	Port              int
+	PID               int
+	ProcessName       string
+	SocketInode       int64
+	DockerCandidate   bool
+	DockerContainerID string
 }
 
 type Server struct {
@@ -39,6 +41,14 @@ type Server struct {
 	listeners []model.Listener
 	lastScan  time.Time
 	resolver  *docker.Resolver
+}
+
+type config struct {
+	Port      int
+	List      bool
+	Check     int
+	JsonOut   bool
+	Query     string
 }
 
 func main() {
@@ -50,6 +60,25 @@ func main() {
 		resolver: docker.NewResolver("/var/run/docker.sock", 5*time.Second),
 	}
 
+	// CLI mode: list all ports
+	if cfg.List {
+		runListCommand(srv, cfg.JsonOut)
+		return
+	}
+
+	// CLI mode: check specific port
+	if cfg.Check > 0 {
+		runCheckCommand(srv, cfg.Check, cfg.JsonOut)
+		return
+	}
+
+	// CLI mode: query/filter ports
+	if cfg.Query != "" {
+		runQueryCommand(srv, cfg.Query, cfg.JsonOut)
+		return
+	}
+
+	// Server mode
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -82,6 +111,166 @@ func main() {
 	if err := httpSrv.Shutdown(shutdownCtx); err != nil {
 		log.Printf("HTTP server shutdown error: %v", err)
 	}
+}
+
+func loadConfig() config {
+	defaultPort := getenvInt("PORT", 8100)
+
+	var (
+		port    = flag.Int("port", defaultPort, "HTTP server port")
+		list    = flag.Bool("list", false, "List all listening ports and exit")
+		check   = flag.Int("check", 0, "Check if a specific port is in use")
+		jsonOut = flag.Bool("json", false, "Output as JSON (for -list or -check)")
+		query   = flag.String("query", "", "Filter ports by process name, port, or address")
+	)
+	
+	// Short aliases
+	flag.BoolVar(list, "l", false, "Alias for -list")
+	flag.IntVar(check, "c", 0, "Alias for -check")
+	flag.BoolVar(jsonOut, "j", false, "Alias for -json")
+	flag.StringVar(query, "q", "", "Alias for -query")
+	
+	flag.Parse()
+
+	return config{
+		Port:    *port,
+		List:    *list,
+		Check:   *check,
+		JsonOut: *jsonOut,
+		Query:   *query,
+	}
+}
+
+func runListCommand(srv *Server, jsonOut bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	listeners, err := srv.scanOnce(ctx)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error scanning ports: %v\n", err)
+		os.Exit(1)
+	}
+
+	if jsonOut {
+		outputJSON(listeners)
+	} else {
+		outputTable(listeners)
+	}
+}
+
+func runCheckCommand(srv *Server, port int, jsonOut bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	listeners, err := srv.scanOnce(ctx)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error scanning ports: %v\n", err)
+		os.Exit(1)
+	}
+
+	var matches []model.Listener
+	for _, l := range listeners {
+		if l.Port == port {
+			matches = append(matches, l)
+		}
+	}
+
+	if jsonOut {
+		result := map[string]interface{}{
+			"port":     port,
+			"in_use":   len(matches) > 0,
+			"count":    len(matches),
+			"listeners": matches,
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		enc.Encode(result)
+	} else {
+		if len(matches) == 0 {
+			fmt.Printf("Port %d is available\n", port)
+			os.Exit(0)
+		} else {
+			fmt.Printf("Port %d is in use:\n", port)
+			outputTable(matches)
+			os.Exit(1)
+		}
+	}
+}
+
+func runQueryCommand(srv *Server, query string, jsonOut bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	listeners, err := srv.scanOnce(ctx)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error scanning ports: %v\n", err)
+		os.Exit(1)
+	}
+
+	query = strings.ToLower(query)
+	var matches []model.Listener
+	for _, l := range listeners {
+		// Match against port number, process name, bind address, or container name
+		portStr := strconv.Itoa(l.Port)
+		containerName := ""
+		if l.DockerContainerName != nil {
+			containerName = strings.ToLower(*l.DockerContainerName)
+		}
+		
+		if strings.Contains(portStr, query) ||
+			strings.Contains(strings.ToLower(l.ProcessName), query) ||
+			strings.Contains(strings.ToLower(l.BindAddress), query) ||
+			strings.Contains(containerName, query) {
+			matches = append(matches, l)
+		}
+	}
+
+	if jsonOut {
+		outputJSON(matches)
+	} else {
+		if len(matches) == 0 {
+			fmt.Printf("No ports matching '%s'\n", query)
+		} else {
+			fmt.Printf("Ports matching '%s':\n", query)
+			outputTable(matches)
+		}
+	}
+}
+
+func outputJSON(listeners []model.Listener) {
+	result := map[string]interface{}{
+		"listeners":  listeners,
+		"count":      len(listeners),
+		"scanned_at": time.Now().Unix(),
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	enc.Encode(result)
+}
+
+func outputTable(listeners []model.Listener) {
+	if len(listeners) == 0 {
+		fmt.Println("No listening ports found")
+		return
+	}
+
+	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "PORT\tADDRESS\tPROTOCOL\tPROCESS\tPID\tSOURCE\tCONTAINER")
+	fmt.Fprintln(w, "----\t-------\t--------\t-------\t---\t------\t---------")
+	
+	for _, l := range listeners {
+		container := "-"
+		if l.DockerContainerName != nil {
+			container = *l.DockerContainerName
+		}
+		pid := "-"
+		if l.PID > 0 {
+			pid = strconv.Itoa(l.PID)
+		}
+		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			l.Port, l.BindAddress, l.Protocol, l.ProcessName, pid, l.Source, container)
+	}
+	w.Flush()
 }
 
 func (s *Server) scanLoop(ctx context.Context) {
@@ -120,27 +309,12 @@ func (s *Server) performScan(ctx context.Context) {
 func (s *Server) getListeners() ([]model.Listener, time.Time) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	
+
 	// Make a copy to avoid race conditions
 	listeners := make([]model.Listener, len(s.listeners))
 	copy(listeners, s.listeners)
-	
+
 	return listeners, s.lastScan
-}
-
-type config struct {
-	Port int
-}
-
-func loadConfig() config {
-	defaultPort := getenvInt("PORT", 8100)
-
-	var (
-		port = flag.Int("port", defaultPort, "HTTP server port")
-	)
-	flag.Parse()
-
-	return config{Port: *port}
 }
 
 func (s *Server) scanOnce(ctx context.Context) ([]model.Listener, error) {
